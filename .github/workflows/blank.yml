@@ -1,19 +1,15 @@
 name: APK Android
-
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
       - name: Localiser le projet
         run: |
           zip=$(find . -maxdepth 1 -name 'nexusfreq-apk*.zip' | head -n 1)
@@ -29,45 +25,37 @@ jobs:
             exit 1
           fi
           echo "DIR=$(dirname "$pkg")" >> "$GITHUB_ENV"
-
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
-
       - name: Installer les dépendances
         working-directory: ${{ env.DIR }}
         run: npm install --no-audit --no-fund
-
       - name: Nommer l'application
         working-directory: ${{ env.DIR }}
         run: |
           sed -i 's/"appName": *"[^"]*"/"appName": "FreqSynth"/' capacitor.config.json
           sed -i 's/"appId": *"[^"]*"/"appId": "com.freqsynth.app"/' capacitor.config.json
           sed -i "s/title: 'NexusFreq'/title: 'FreqSynth'/" src/hooks/useAudioEngine.js
-
           f=src/hooks/useAudioEngine.js
           grep -q BackgroundAudio "$f" || sed -i \
             -e 's/isPlayingRef.current = true;/&\n    if (backgroundPlaybackRef.current) window.Capacitor?.Plugins?.BackgroundAudio?.start();/' \
             -e 's/isPlayingRef.current = false;/&\n    window.Capacitor?.Plugins?.BackgroundAudio?.stop();/' "$f"
           grep -c BackgroundAudio "$f"
-
       - name: Superposition et notifications
         working-directory: ${{ env.DIR }}
         run: |
           python3 - <<'EOF'
           f = 'src/components/SettingsPanel.jsx'
           s = open(f).read()
-
           def sub(old, new):
               global s
               assert old in s, 'Texte introuvable : ' + old
               s = s.replace(old, new)
-
           if 'const native = ' not in s:
               i = s.index('export default')
               s = s[:i] + "const native = window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins.BackgroundAudio : null;\nconst hz = (v) => `FreqSynth  ${v < 20 ? v.toFixed(2) : Math.round(v)} Hz`;\n\n" + s[i:]
@@ -90,7 +78,6 @@ jobs:
               sub("  // Audio options\n", """  useEffect(() => {
               if (native && pipEnabled) native.showOverlay({ text: `${hz(engine.frequency)}  ${engine.isPlaying ? '▶' : '⏹'}` });
             }, [pipEnabled, engine.frequency, engine.isPlaying]);
-
             const wasPlaying = useRef(engine.isPlaying);
             useEffect(() => {
               if (wasPlaying.current === engine.isPlaying) return;
@@ -99,7 +86,6 @@ jobs:
                 sendNotif('FreqSynth', engine.isPlaying ? 'Lecture démarrée' : 'Lecture arrêtée');
               }
             }, [engine.isPlaying]);
-
             // Audio options
           """)
               sub("{'documentPictureInPicture' in window ?", "{native || 'documentPictureInPicture' in window ?")
@@ -108,17 +94,14 @@ jobs:
               sub("disabled={!('Notification' in window)}", "disabled={!native && !('Notification' in window)}")
               open(f, 'w').write(s)
           EOF
-
       - name: Compiler le site
         working-directory: ${{ env.DIR }}
         run: npm run build
-
       - name: Préparer le projet Android
         working-directory: ${{ env.DIR }}
         run: |
           [ -d android ] || npx cap add android
           npx cap sync android
-
       - name: Appliquer l'icône
         run: |
           icon="$GITHUB_WORKSPACE/icon.png"
@@ -139,70 +122,59 @@ jobs:
             convert "$icon" -resize "${inner}x${inner}!" -background '#1d1a45' -gravity center -extent "${fg}x${fg}" "$out/ic_launcher_foreground.png"
           done
           sed -i 's/#[0-9A-Fa-f]\{6,8\}/#1D1A45/' "$res/values/ic_launcher_background.xml"
-
       - name: Vérifier le nom Android
         working-directory: ${{ env.DIR }}/android/app/src/main/res/values
         run: |
           sed -i -E 's#(<string name="(app_name|title_activity_main)">)[^<]*#\1FreqSynth#' strings.xml
           grep FreqSynth strings.xml
-
       - name: Lecture en arrière-plan
         working-directory: ${{ env.DIR }}/android/app/src/main
         run: |
           pkg=java/com/freqsynth/app
           mkdir -p "$pkg"
-
           cat > "$pkg/MainActivity.java" <<'EOF'
           package com.freqsynth.app;
-
           import android.content.Intent;
           import android.os.Build;
           import android.os.Bundle;
           import android.webkit.WebView;
           import com.getcapacitor.BridgeActivity;
-
           public class MainActivity extends BridgeActivity {
-              @Override
-              public void onCreate(Bundle savedInstanceState) {
-                  registerPlugin(BackgroundAudioPlugin.class);
-                  super.onCreate(savedInstanceState);
-                  WebView web = getBridge().getWebView();
-                  web.getSettings().setMediaPlaybackRequiresUserGesture(false);
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
-                  }
-              }
-
-              @Override
-              public void onPause() {
-                  super.onPause();
-                  keepRunning();
-              }
-
-              @Override
-              public void onStop() {
-                  super.onStop();
-                  keepRunning();
-              }
-
-              @Override
-              public void onDestroy() {
-                  stopService(new Intent(this, AudioService.class));
-                  super.onDestroy();
-              }
-
-              private void keepRunning() {
-                  if (AudioService.running) {
-                      getBridge().getWebView().onResume();
-                      getBridge().getWebView().resumeTimers();
-                  }
-              }
+          @Override
+          public void onCreate(Bundle savedInstanceState) {
+          registerPlugin(BackgroundAudioPlugin.class);
+          super.onCreate(savedInstanceState);
+          WebView web = getBridge().getWebView();
+          web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+          }
+          }
+          @Override
+          public void onPause() {
+          super.onPause();
+          keepRunning();
+          }
+          @Override
+          public void onStop() {
+          super.onStop();
+          keepRunning();
+          }
+          @Override
+          public void onDestroy() {
+          stopService(new Intent(this, AudioService.class));
+          super.onDestroy();
+          }
+          private void keepRunning() {
+          if (AudioService.running) {
+          getBridge().getWebView().onResume();
+          getBridge().getWebView().resumeTimers();
+          }
+          }
           }
           EOF
-
           cat > "$pkg/BackgroundAudioPlugin.java" <<'EOF'
           package com.freqsynth.app;
-
           import android.Manifest;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
@@ -231,153 +203,135 @@ jobs:
           import com.getcapacitor.annotation.CapacitorPlugin;
           import com.getcapacitor.annotation.Permission;
           import com.getcapacitor.annotation.PermissionCallback;
-
           @CapacitorPlugin(name = "BackgroundAudio", permissions = {
-                  @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS }) })
+          @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS }) })
           public class BackgroundAudioPlugin extends Plugin {
-              private TextView overlay;
-
-              @PluginMethod
-              public void start(PluginCall call) {
-                  AudioService.running = true;
-                  ContextCompat.startForegroundService(getContext(), new Intent(getContext(), AudioService.class));
-                  call.resolve();
-              }
-
-              @PluginMethod
-              public void stop(PluginCall call) {
-                  AudioService.running = false;
-                  getContext().stopService(new Intent(getContext(), AudioService.class));
-                  call.resolve();
-              }
-
-              @PluginMethod
-              public void requestNotifications(PluginCall call) {
-                  if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.GRANTED) {
-                      requestPermissionForAlias("notifications", call, "notificationsResult");
-                  } else {
-                      notificationsResult(call);
-                  }
-              }
-
-              @PermissionCallback
-              private void notificationsResult(PluginCall call) {
-                  answer(call, NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
-              }
-
-              @PluginMethod
-              public void notify(PluginCall call) {
-                  Context c = getContext();
-                  if (Build.VERSION.SDK_INT >= 26) {
-                      c.getSystemService(NotificationManager.class).createNotificationChannel(
-                              new NotificationChannel("events", "Alertes", NotificationManager.IMPORTANCE_DEFAULT));
-                  }
-                  if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(c,
-                          Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                      PendingIntent open = PendingIntent.getActivity(c, 0,
-                              new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-                      NotificationManagerCompat.from(c).notify(2, new NotificationCompat.Builder(c, "events")
-                              .setSmallIcon(android.R.drawable.ic_media_play)
-                              .setContentTitle(call.getString("title", "FreqSynth"))
-                              .setContentText(call.getString("body", ""))
-                              .setContentIntent(open)
-                              .setAutoCancel(true)
-                              .build());
-                  }
-                  call.resolve();
-              }
-
-              @PluginMethod
-              public void showOverlay(PluginCall call) {
-                  if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(getContext())) {
-                      getActivity().startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                              Uri.parse("package:" + getContext().getPackageName())));
-                      answer(call, false);
-                      return;
-                  }
-                  String text = call.getString("text", "FreqSynth");
-                  getActivity().runOnUiThread(() -> {
-                      if (overlay == null) createOverlay();
-                      overlay.setText(text);
-                      answer(call, true);
-                  });
-              }
-
-              @PluginMethod
-              public void hideOverlay(PluginCall call) {
-                  getActivity().runOnUiThread(() -> {
-                      removeOverlay();
-                      call.resolve();
-                  });
-              }
-
-              @Override
-              protected void handleOnDestroy() {
-                  removeOverlay();
-              }
-
-              private void answer(PluginCall call, boolean granted) {
-                  JSObject result = new JSObject();
-                  result.put("granted", granted);
-                  call.resolve(result);
-              }
-
-              private WindowManager windows() {
-                  return (WindowManager) getContext().getApplicationContext().getSystemService(Context.WINDOW_SERVICE);
-              }
-
-              private void createOverlay() {
-                  TextView view = new TextView(getContext().getApplicationContext());
-                  view.setTextColor(Color.rgb(0, 229, 255));
-                  view.setBackgroundColor(Color.rgb(13, 17, 23));
-                  view.setTextSize(18);
-                  view.setGravity(Gravity.CENTER);
-                  view.setPadding(36, 24, 36, 24);
-
-                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(
-                          WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-                          Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                                  : WindowManager.LayoutParams.TYPE_PHONE,
-                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
-                  p.gravity = Gravity.TOP | Gravity.START;
-                  p.x = 40;
-                  p.y = 200;
-
-                  view.setOnTouchListener(new View.OnTouchListener() {
-                      private float downX, downY;
-                      private int startX, startY;
-
-                      @Override
-                      public boolean onTouch(View v, MotionEvent e) {
-                          if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                              downX = e.getRawX();
-                              downY = e.getRawY();
-                              startX = p.x;
-                              startY = p.y;
-                          } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                              p.x = startX + (int) (e.getRawX() - downX);
-                              p.y = startY + (int) (e.getRawY() - downY);
-                              windows().updateViewLayout(v, p);
-                          }
-                          return true;
-                      }
-                  });
-                  windows().addView(view, p);
-                  overlay = view;
-              }
-
-              private void removeOverlay() {
-                  if (overlay != null) {
-                      windows().removeView(overlay);
-                      overlay = null;
-                  }
-              }
+          private TextView overlay;
+          @PluginMethod
+          public void start(PluginCall call) {
+          AudioService.running = true;
+          ContextCompat.startForegroundService(getContext(), new Intent(getContext(), AudioService.class));
+          call.resolve();
+          }
+          @PluginMethod
+          public void stop(PluginCall call) {
+          AudioService.running = false;
+          getContext().stopService(new Intent(getContext(), AudioService.class));
+          call.resolve();
+          }
+          @PluginMethod
+          public void requestNotifications(PluginCall call) {
+          if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.GRANTED) {
+          requestPermissionForAlias("notifications", call, "notificationsResult");
+          } else {
+          notificationsResult(call);
+          }
+          }
+          @PermissionCallback
+          private void notificationsResult(PluginCall call) {
+          answer(call, NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
+          }
+          @PluginMethod
+          public void notify(PluginCall call) {
+          Context c = getContext();
+          if (Build.VERSION.SDK_INT >= 26) {
+          c.getSystemService(NotificationManager.class).createNotificationChannel(
+          new NotificationChannel("events", "Alertes", NotificationManager.IMPORTANCE_DEFAULT));
+          }
+          if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(c,
+          Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+          PendingIntent open = PendingIntent.getActivity(c, 0,
+          new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+          NotificationManagerCompat.from(c).notify(2, new NotificationCompat.Builder(c, "events")
+          .setSmallIcon(android.R.drawable.ic_media_play)
+          .setContentTitle(call.getString("title", "FreqSynth"))
+          .setContentText(call.getString("body", ""))
+          .setContentIntent(open)
+          .setAutoCancel(true)
+          .build());
+          }
+          call.resolve();
+          }
+          @PluginMethod
+          public void showOverlay(PluginCall call) {
+          if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(getContext())) {
+          getActivity().startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+          Uri.parse("package:" + getContext().getPackageName())));
+          answer(call, false);
+          return;
+          }
+          String text = call.getString("text", "FreqSynth");
+          getActivity().runOnUiThread(() -> {
+          if (overlay == null) createOverlay();
+          overlay.setText(text);
+          answer(call, true);
+          });
+          }
+          @PluginMethod
+          public void hideOverlay(PluginCall call) {
+          getActivity().runOnUiThread(() -> {
+          removeOverlay();
+          call.resolve();
+          });
+          }
+          @Override
+          protected void handleOnDestroy() {
+          removeOverlay();
+          }
+          private void answer(PluginCall call, boolean granted) {
+          JSObject result = new JSObject();
+          result.put("granted", granted);
+          call.resolve(result);
+          }
+          private WindowManager windows() {
+          return (WindowManager) getContext().getApplicationContext().getSystemService(Context.WINDOW_SERVICE);
+          }
+          private void createOverlay() {
+          TextView view = new TextView(getContext().getApplicationContext());
+          view.setTextColor(Color.rgb(0, 229, 255));
+          view.setBackgroundColor(Color.rgb(13, 17, 23));
+          view.setTextSize(18);
+          view.setGravity(Gravity.CENTER);
+          view.setPadding(36, 24, 36, 24);
+          WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+          WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+          Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+          : WindowManager.LayoutParams.TYPE_PHONE,
+          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+          p.gravity = Gravity.TOP | Gravity.START;
+          p.x = 40;
+          p.y = 200;
+          view.setOnTouchListener(new View.OnTouchListener() {
+          private float downX, downY;
+          private int startX, startY;
+          @Override
+          public boolean onTouch(View v, MotionEvent e) {
+          if (e.getAction() == MotionEvent.ACTION_DOWN) {
+          downX = e.getRawX();
+          downY = e.getRawY();
+          startX = p.x;
+          startY = p.y;
+          } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+          p.x = startX + (int) (e.getRawX() - downX);
+          p.y = startY + (int) (e.getRawY() - downY);
+          windows().updateViewLayout(v, p);
+          }
+          return true;
+          }
+          });
+          windows().addView(view, p);
+          overlay = view;
+          }
+          private void removeOverlay() {
+          if (overlay != null) {
+          windows().removeView(overlay);
+          overlay = null;
+          }
+          }
           }
           EOF
-
           cat > "$pkg/AudioService.java" <<'EOF'
           package com.freqsynth.app;
-
           import android.app.Notification;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
@@ -390,58 +344,51 @@ jobs:
           import android.os.PowerManager;
           import androidx.core.app.NotificationCompat;
           import androidx.core.app.ServiceCompat;
-
           public class AudioService extends Service {
-              static volatile boolean running = false;
-              private PowerManager.WakeLock wakeLock;
-
-              @Override
-              public void onCreate() {
-                  super.onCreate();
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      getSystemService(NotificationManager.class).createNotificationChannel(
-                              new NotificationChannel("audio", "Lecture", NotificationManager.IMPORTANCE_LOW));
-                  }
-                  PendingIntent open = PendingIntent.getActivity(this, 0,
-                          new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-                  Notification notification = new NotificationCompat.Builder(this, "audio")
-                          .setSmallIcon(android.R.drawable.ic_media_play)
-                          .setContentTitle("FreqSynth")
-                          .setContentText("Lecture en cours")
-                          .setContentIntent(open)
-                          .setOngoing(true)
-                          .build();
-                  ServiceCompat.startForeground(this, 1, notification,
-                          Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0);
-                  wakeLock = getSystemService(PowerManager.class)
-                          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freqsynth:audio");
-                  wakeLock.acquire();
-              }
-
-              @Override
-              public int onStartCommand(Intent intent, int flags, int startId) {
-                  return START_NOT_STICKY;
-              }
-
-              @Override
-              public void onTaskRemoved(Intent rootIntent) {
-                  stopSelf();
-              }
-
-              @Override
-              public void onDestroy() {
-                  running = false;
-                  if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-                  super.onDestroy();
-              }
-
-              @Override
-              public IBinder onBind(Intent intent) {
-                  return null;
-              }
+          static volatile boolean running = false;
+          private PowerManager.WakeLock wakeLock;
+          @Override
+          public void onCreate() {
+          super.onCreate();
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          getSystemService(NotificationManager.class).createNotificationChannel(
+          new NotificationChannel("audio", "Lecture", NotificationManager.IMPORTANCE_LOW));
+          }
+          PendingIntent open = PendingIntent.getActivity(this, 0,
+          new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+          Notification notification = new NotificationCompat.Builder(this, "audio")
+          .setSmallIcon(android.R.drawable.ic_media_play)
+          .setContentTitle("FreqSynth")
+          .setContentText("Lecture en cours")
+          .setContentIntent(open)
+          .setOngoing(true)
+          .build();
+          ServiceCompat.startForeground(this, 1, notification,
+          Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0);
+          wakeLock = getSystemService(PowerManager.class)
+          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freqsynth:audio");
+          wakeLock.acquire();
+          }
+          @Override
+          public int onStartCommand(Intent intent, int flags, int startId) {
+          return START_NOT_STICKY;
+          }
+          @Override
+          public void onTaskRemoved(Intent rootIntent) {
+          stopSelf();
+          }
+          @Override
+          public void onDestroy() {
+          running = false;
+          if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+          super.onDestroy();
+          }
+          @Override
+          public IBinder onBind(Intent intent) {
+          return null;
+          }
           }
           EOF
-
           python3 - <<'EOF'
           f = 'AndroidManifest.xml'
           s = open(f).read()
@@ -453,5 +400,16 @@ jobs:
               s = s.replace('</manifest>', perms + '</manifest>')
           open(f, 'w').write(s)
           EOF
-
-      -
+      - name: Compiler l'APK
+        working-directory: ${{ env.DIR }}/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - name: Renommer l'APK
+        run: cp "$DIR/android/app/build/outputs/apk/debug/app-debug.apk" "$GITHUB_WORKSPACE/FreqSynth.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FreqSynth
+          path: FreqSynth.apk
+          if-no-files-found: error
+# FIN DU FICHIER
