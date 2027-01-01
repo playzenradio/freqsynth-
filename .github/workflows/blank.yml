@@ -99,93 +99,150 @@ jobs:
     run: |
      pkg=java/com/freqsynth/app
      mkdir -p "$pkg"
+     rm -f "$pkg/BackgroundAudioPlugin.java"
      cat > "$pkg/MainActivity.java" <<'EOF'
      package com.freqsynth.app;
+     import android.Manifest;
+     import android.app.Activity;
+     import android.content.Context;
      import android.content.Intent;
+     import android.content.MutableContextWrapper;
+     import android.content.pm.PackageManager;
+     import android.net.Uri;
      import android.os.Build;
      import android.os.Bundle;
+     import android.view.ViewGroup;
+     import android.webkit.JavascriptInterface;
+     import android.webkit.ValueCallback;
+     import android.webkit.WebChromeClient;
+     import android.webkit.WebResourceRequest;
+     import android.webkit.WebResourceResponse;
      import android.webkit.WebView;
-     import androidx.activity.OnBackPressedCallback;
-     import com.getcapacitor.BridgeActivity;
-     public class MainActivity extends BridgeActivity {
+     import android.webkit.WebViewClient;
+     import android.widget.FrameLayout;
+     import java.io.ByteArrayInputStream;
+     import java.io.ByteArrayOutputStream;
+     import java.io.IOException;
+     import java.io.InputStream;
+
+     public class MainActivity extends Activity {
+     // La page vit avec le processus, pas avec la fenêtre
+     private static WebView web;
+     private FrameLayout root;
+     private ValueCallback<Uri[]> chooser;
+
      @Override
-     public void onCreate(Bundle savedInstanceState) {
-     registerPlugin(BackgroundAudioPlugin.class);
-     super.onCreate(savedInstanceState);
-     WebView web = getBridge().getWebView();
-     web.getSettings().setMediaPlaybackRequiresUserGesture(false);
-     getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+     public void onCreate(Bundle state) {
+     setTheme(android.R.style.Theme_Material_NoActionBar);
+     super.onCreate(state);
+     if (web == null) web = createWeb(getApplicationContext());
+     ((MutableContextWrapper) web.getContext()).setBaseContext(this);
+     if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
+     root = new FrameLayout(this);
+     root.setFitsSystemWindows(true);
+     root.addView(web);
+     setContentView(root);
+     web.setWebChromeClient(new WebChromeClient() {
      @Override
-     public void handleOnBackPressed() {
+     public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+     if (chooser != null) chooser.onReceiveValue(null);
+     chooser = callback;
+     startActivityForResult(params.createIntent().setType("*/*"), 2);
+     return true;
+     }
+     });
+     if (Build.VERSION.SDK_INT >= 33
+     && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+     requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1);
+     }
+     }
+
+     @Override
+     protected void onActivityResult(int request, int result, Intent data) {
+     if (request == 2 && chooser != null) {
+     chooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+     chooser = null;
+     }
+     }
+
+     @Override
+     public void onBackPressed() {
      if (web.canGoBack()) web.goBack();
      else moveTaskToBack(true);
      }
-     });
-     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-     web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
-     }
-     }
+
      @Override
-     public void onPause() {
-     super.onPause();
-     keepRunning();
+     protected void onDestroy() {
+     if (web.getParent() == root) {
+     root.removeView(web);
+     web.setWebChromeClient(null);
+     ((MutableContextWrapper) web.getContext()).setBaseContext(getApplicationContext());
      }
-     @Override
-     public void onStop() {
-     super.onStop();
-     keepRunning();
-     }
-     @Override
-     public void onDestroy() {
-     stopService(new Intent(this, AudioService.class));
      super.onDestroy();
      }
-     private void keepRunning() {
-     if (AudioService.running) {
-     getBridge().getWebView().onResume();
-     getBridge().getWebView().resumeTimers();
+
+     private static WebView createWeb(Context app) {
+     WebView view = new WebView(new MutableContextWrapper(app));
+     view.getSettings().setJavaScriptEnabled(true);
+     view.getSettings().setDomStorageEnabled(true);
+     view.getSettings().setMediaPlaybackRequiresUserGesture(false);
+     if (Build.VERSION.SDK_INT >= 26) view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+     view.addJavascriptInterface(new Bridge(app), "FreqSynthNative");
+     view.setWebViewClient(new WebViewClient() {
+     @Override
+     public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
+     Uri url = request.getUrl();
+     return "localhost".equals(url.getHost()) ? asset(app, url.getPath()) : null;
+     }
+     });
+     view.loadUrl("https://localhost/");
+     return view;
+     }
+
+     // Sert les fichiers compilés, à la même adresse qu'avant (favoris conservés)
+     private static WebResourceResponse asset(Context app, String path) {
+     if (path == null || !path.substring(path.lastIndexOf('/') + 1).contains(".")) path = "/index.html";
+     String type = path.endsWith(".html") ? "text/html"
+     : path.endsWith(".js") ? "application/javascript"
+     : path.endsWith(".css") ? "text/css"
+     : path.endsWith(".svg") ? "image/svg+xml"
+     : path.endsWith(".json") ? "application/json"
+     : path.endsWith(".png") ? "image/png" : "application/octet-stream";
+     try {
+     InputStream in = app.getAssets().open("public" + path);
+     if (path.equals("/index.html")) {
+     ByteArrayOutputStream out = new ByteArrayOutputStream();
+     byte[] buffer = new byte[4096];
+     for (int n; (n = in.read(buffer)) != -1; ) out.write(buffer, 0, n);
+     in.close();
+     String bridge = "<head><script>window.Capacitor={Plugins:{BackgroundAudio:{"
+     + "start:()=>FreqSynthNative.start(),stop:()=>FreqSynthNative.stop()}}};</script>";
+     in = new ByteArrayInputStream(out.toString("UTF-8").replaceFirst("<head>", bridge).getBytes("UTF-8"));
+     }
+     return new WebResourceResponse(type, "UTF-8", in);
+     } catch (IOException e) {
+     return null;
      }
      }
+
+     public static class Bridge {
+     private final Context app;
+
+     Bridge(Context app) {
+     this.app = app;
      }
-     EOF
-     cat > "$pkg/BackgroundAudioPlugin.java" <<'EOF'
-     package com.freqsynth.app;
-     import android.Manifest;
-     import android.app.ActivityManager;
-     import android.content.Context;
-     import android.content.Intent;
-     import android.content.pm.PackageManager;
-     import android.os.Build;
-     import androidx.core.app.ActivityCompat;
-     import androidx.core.content.ContextCompat;
-     import com.getcapacitor.Plugin;
-     import com.getcapacitor.PluginCall;
-     import com.getcapacitor.PluginMethod;
-     import com.getcapacitor.annotation.CapacitorPlugin;
-     @CapacitorPlugin(name = "BackgroundAudio")
-     public class BackgroundAudioPlugin extends Plugin {
-     private void hideFromRecents(boolean hide) {
-     ActivityManager manager = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
-     for (ActivityManager.AppTask task : manager.getAppTasks()) task.setExcludeFromRecents(hide);
+
+     @JavascriptInterface
+     public void start() {
+     Intent intent = new Intent(app, AudioService.class);
+     if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent);
+     else app.startService(intent);
      }
-     @PluginMethod
-     public void start(PluginCall call) {
-     AudioService.running = true;
-     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(getContext(),
-     Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-     ActivityCompat.requestPermissions(getActivity(),
-     new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1);
+
+     @JavascriptInterface
+     public void stop() {
+     app.stopService(new Intent(app, AudioService.class));
      }
-     hideFromRecents(true);
-     ContextCompat.startForegroundService(getContext(), new Intent(getContext(), AudioService.class));
-     call.resolve();
-     }
-     @PluginMethod
-     public void stop(PluginCall call) {
-     AudioService.running = false;
-     hideFromRecents(false);
-     getContext().stopService(new Intent(getContext(), AudioService.class));
-     call.resolve();
      }
      }
      EOF
@@ -204,7 +261,6 @@ jobs:
      import androidx.core.app.NotificationCompat;
      import androidx.core.app.ServiceCompat;
      public class AudioService extends Service {
-     static volatile boolean running = false;
      private PowerManager.WakeLock wakeLock;
      @Override
      public void onCreate() {
@@ -233,12 +289,7 @@ jobs:
      return START_NOT_STICKY;
      }
      @Override
-     public void onTaskRemoved(Intent rootIntent) {
-     stopSelf();
-     }
-     @Override
      public void onDestroy() {
-     running = false;
      if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
      super.onDestroy();
      }
