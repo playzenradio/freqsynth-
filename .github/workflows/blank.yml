@@ -105,6 +105,7 @@ jobs:
      import android.os.Build;
      import android.os.Bundle;
      import android.webkit.WebView;
+     import androidx.activity.OnBackPressedCallback;
      import com.getcapacitor.BridgeActivity;
      public class MainActivity extends BridgeActivity {
      @Override
@@ -113,6 +114,13 @@ jobs:
      super.onCreate(savedInstanceState);
      WebView web = getBridge().getWebView();
      web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+     getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+     @Override
+     public void handleOnBackPressed() {
+     if (web.canGoBack()) web.goBack();
+     else moveTaskToBack(true);
+     }
+     });
      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
      web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
      }
@@ -142,7 +150,13 @@ jobs:
      EOF
      cat > "$pkg/BackgroundAudioPlugin.java" <<'EOF'
      package com.freqsynth.app;
+     import android.Manifest;
+     import android.app.ActivityManager;
+     import android.content.Context;
      import android.content.Intent;
+     import android.content.pm.PackageManager;
+     import android.os.Build;
+     import androidx.core.app.ActivityCompat;
      import androidx.core.content.ContextCompat;
      import com.getcapacitor.Plugin;
      import com.getcapacitor.PluginCall;
@@ -150,15 +164,26 @@ jobs:
      import com.getcapacitor.annotation.CapacitorPlugin;
      @CapacitorPlugin(name = "BackgroundAudio")
      public class BackgroundAudioPlugin extends Plugin {
+     private void hideFromRecents(boolean hide) {
+     ActivityManager manager = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+     for (ActivityManager.AppTask task : manager.getAppTasks()) task.setExcludeFromRecents(hide);
+     }
      @PluginMethod
      public void start(PluginCall call) {
      AudioService.running = true;
+     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(getContext(),
+     Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+     ActivityCompat.requestPermissions(getActivity(),
+     new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1);
+     }
+     hideFromRecents(true);
      ContextCompat.startForegroundService(getContext(), new Intent(getContext(), AudioService.class));
      call.resolve();
      }
      @PluginMethod
      public void stop(PluginCall call) {
      AudioService.running = false;
+     hideFromRecents(false);
      getContext().stopService(new Intent(getContext(), AudioService.class));
      call.resolve();
      }
@@ -189,11 +214,11 @@ jobs:
      new NotificationChannel("audio", "Lecture", NotificationManager.IMPORTANCE_LOW));
      }
      PendingIntent open = PendingIntent.getActivity(this, 0,
-     new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+     new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE);
      Notification notification = new NotificationCompat.Builder(this, "audio")
      .setSmallIcon(android.R.drawable.ic_media_play)
      .setContentTitle("FreqSynth")
-     .setContentText("Lecture en cours")
+     .setContentText("Lecture en cours. Touchez pour revenir.")
      .setContentIntent(open)
      .setOngoing(true)
      .build();
@@ -227,7 +252,7 @@ jobs:
      f = 'AndroidManifest.xml'
      s = open(f).read()
      if 'AudioService' not in s:
-         names = ['FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'WAKE_LOCK']
+         names = ['FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'WAKE_LOCK', 'POST_NOTIFICATIONS']
          perms = ''.join(f'    <uses-permission android:name="android.permission.{n}" />\n' for n in names)
          service = '    <service android:name=".AudioService" android:exported="false" android:foregroundServiceType="mediaPlayback" />\n'
          s = s.replace('</application>', service + '    </application>')
